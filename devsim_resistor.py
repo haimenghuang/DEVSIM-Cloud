@@ -44,7 +44,7 @@ def run():
     length_cm = length_um * 1e-4
     dx = length_cm / 100.0
 
-    # 1D 网格
+    # --- 1. 创建 1D 网格并完成区域定义 ---
     devsim.create_1d_mesh(mesh="m1")
     devsim.add_1d_mesh_line(mesh="m1", pos=0.0, ps=dx, tag="left")
     devsim.add_1d_mesh_line(mesh="m1", pos=length_cm, ps=dx, tag="right")
@@ -54,72 +54,63 @@ def run():
     devsim.finalize_mesh(mesh="m1")
     devsim.create_device(mesh="m1", device="d1")
 
-    # 物理参数
+    # --- 2. 定义物理参数 ---
+    permittivity = 11.7 * 8.854187817e-14  # 硅的介电常数 (F/cm)
     q = 1.602176634e-19
     mobility = 1000.0
+    # 对于均匀电阻，使用电导率 sigma = q * doping * mobility
     sigma = q * doping_cm3 * mobility
 
-    # 1. 创建节点解变量
+    # --- 3. 创建解变量和必需的边模型 ---
     devsim.node_solution(device="d1", region="r1", name="Potential")
-
-    # 2. 关键步骤：从节点解生成边模型 Potential@n0 和 Potential@n1
     devsim.edge_from_node_model(device="d1", region="r1", node_model="Potential")
 
-    # 3. 边模型：电场、电导率、电流密度
-    devsim.edge_model(
-        device="d1", region="r1", name="ElectricField",
-        equation="-(Potential@n0 - Potential@n1) * EdgeInverseLength"
-    )
-    devsim.edge_model(
-        device="d1", region="r1", name="Conductivity",
-        equation=f"{sigma:.16g}"
-    )
-    devsim.edge_model(
-        device="d1", region="r1", name="CurrentDensity",
-        equation="Conductivity * ElectricField"
-    )
+    # 电场模型，并显式提供其关于节点电势的导数[reference:3]
+    devsim.edge_model(device="d1", region="r1", name="ElectricField",
+                      equation="(Potential@n0 - Potential@n1) * EdgeInverseLength")
+    devsim.edge_model(device="d1", region="r1", name="ElectricField:Potential@n0",
+                      equation="EdgeInverseLength")
+    devsim.edge_model(device="d1", region="r1", name="ElectricField:Potential@n1",
+                      equation="-EdgeInverseLength")
 
-    # 4. 体方程（使用 ElectricField 作为边模型）
-    devsim.equation(
-        device="d1", region="r1", name="PotentialEquation",
-        variable_name="Potential",
-        edge_model="ElectricField",
-        variable_update="default"
-    )
+    # 位移场 DField 模型，用于接触方程，并定义其导数[reference:4]
+    devsim.edge_model(device="d1", region="r1", name="DField",
+                      equation="Permittivity * ElectricField")
+    devsim.edge_model(device="d1", region="r1", name="DField:Potential@n0",
+                      equation="Permittivity * ElectricField:Potential@n0")
+    devsim.edge_model(device="d1", region="r1", name="DField:Potential@n1",
+                      equation="Permittivity * ElectricField:Potential@n1")
 
-    # 5. 接触边界条件
+    # 为电阻模型额外定义一个电导边模型，用于后续提取电流
+    devsim.edge_model(device="d1", region="r1", name="Conductivity",
+                      equation=f"{sigma:.16g}")
+    devsim.edge_model(device="d1", region="r1", name="CurrentDensity",
+                      equation="Conductivity * ElectricField")
+
+    # --- 4. 创建体方程 ---
+    # 使用 DField 作为边模型，这与官方电容示例一致，数值上更稳定[reference:5]
+    devsim.equation(device="d1", region="r1", name="PotentialEquation",
+                    variable_name="Potential", edge_model="DField",
+                    variable_update="default")
+
+    # --- 5. 设置接触边界条件 ---
     for c in ("left", "right"):
-        devsim.contact_node_model(
-            device="d1", contact=c,
-            name=f"{c}_bc",
-            equation=f"Potential - {c}_bias"
-        )
-        devsim.contact_node_model(
-            device="d1", contact=c,
-            name=f"{c}_bc:Potential",
-            equation="1"
-        )
-        devsim.contact_equation(
-            device="d1", contact=c,
-            name="PotentialEquation",
-            node_model=f"{c}_bc",
-            edge_charge_model="DField"
-        )
+        # 定义接触节点模型，将电势固定在偏置电压
+        devsim.contact_node_model(device="d1", contact=c,
+                                   name=f"{c}_bc",
+                                   equation=f"Potential - {c}_bias")
+        # 定义导数，有助于牛顿迭代的收敛[reference:6]
+        devsim.contact_node_model(device="d1", contact=c,
+                                   name=f"{c}_bc:Potential", equation="1")
+        # 将接触模型关联到方程
+        devsim.contact_equation(device="d1", contact=c, name="PotentialEquation",
+                                node_model=f"{c}_bc", edge_charge_model="DField")
 
-    # 为了让 contact_equation 能引用 DField，先定义一个简单的 DField
-    # 对纯电阻模型，DField 可以设为零或与 ElectricField 成比例
-    devsim.edge_model(
-        device="d1", region="r1", name="DField",
-        equation="0"
-    )
-
+    # --- 6. 设置参数并进行电压扫描 ---
     devsim.set_parameter(device="d1", region="r1", name="left_bias", value="0.0")
 
     step_count = int(round((v_end - v_start) / v_step)) + 1
-    if step_count < 1:
-        step_count = 1
-    if step_count > 50:
-        step_count = 50
+    step_count = max(1, min(step_count, 50))
 
     area_cm2 = area_um2 * 1e-8
     voltages = []
@@ -127,18 +118,11 @@ def run():
 
     for i in range(step_count):
         v_cur = v_start + i * v_step
-        devsim.set_parameter(
-            device="d1", region="r1", name="right_bias", value=f"{v_cur:.16g}"
-        )
-        devsim.solve(
-            type="dc",
-            absolute_error=1e-12,
-            relative_error=1e-12,
-            maximum_iterations=30
-        )
-        j_vals = devsim.get_edge_model_values(
-            device="d1", region="r1", name="CurrentDensity"
-        )
+        devsim.set_parameter(device="d1", region="r1", name="right_bias", value=f"{v_cur:.16g}")
+        devsim.solve(type="dc", absolute_error=1e-12, relative_error=1e-12, maximum_iterations=30)
+
+        # 提取电流密度并转换为 mA
+        j_vals = devsim.get_edge_model_values(device="d1", region="r1", name="CurrentDensity")
         j = j_vals[len(j_vals) // 2] if j_vals else 0.0
         i_mA = abs(j) * area_cm2 * 1000.0
         voltages.append(round(v_cur, 6))
@@ -155,11 +139,7 @@ def run():
             "conductivity_S_cm": sigma
         }
     }
-    send_callback({
-        "job_id": job_id,
-        "status": "done",
-        "result": result
-    })
+    send_callback({"job_id": job_id, "status": "done", "result": result})
     print("Simulation done")
 
 
@@ -169,9 +149,5 @@ if __name__ == "__main__":
     except Exception as e:
         job_id = int(os.environ.get("JOB_ID", "0"))
         print("Simulation failed:", e)
-        send_callback({
-            "job_id": job_id,
-            "status": "failed",
-            "error": str(e)
-        })
+        send_callback({"job_id": job_id, "status": "failed", "error": str(e)})
         sys.exit(1)
