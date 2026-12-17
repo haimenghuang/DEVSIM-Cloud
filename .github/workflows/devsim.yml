@@ -1,7 +1,29 @@
-name: Run DEVSIM Test
+name: Run DEVSIM Resistor Simulation
 
 on:
   workflow_dispatch:
+    inputs:
+      job_id:
+        required: true
+        type: string
+      length_um:
+        required: true
+        default: "1.0"
+      doping_cm3:
+        required: true
+        default: "1e16"
+      area_um2:
+        required: true
+        default: "1.0"
+      v_start:
+        required: true
+        default: "0"
+      v_end:
+        required: true
+        default: "1.0"
+      v_step:
+        required: true
+        default: "0.1"
 
 jobs:
   run-devsim:
@@ -27,8 +49,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install devsim numpy
 
-      - name: Run DEVSIM test script
+      - name: Run resistor simulation
         env:
           DEVSIM_MATH_LIBS: /usr/lib/x86_64-linux-gnu/libopenblas.so:/usr/lib/x86_64-linux-gnu/liblapack.so:/usr/lib/x86_64-linux-gnu/libblas.so
+          JOB_ID: ${{ inputs.job_id }}
+          LENGTH_UM: ${{ inputs.length_um }}
+          DOPING_CM3: ${{ inputs.doping_cm3 }}
+          AREA_UM2: ${{ inputs.area_um2 }}
+          V_START: ${{ inputs.v_start }}
+          V_END: ${{ inputs.v_end }}
+          V_STEP: ${{ inputs.v_step }}
+          CALLBACK_URL: ${{ secrets.CALLBACK_URL }}
+          CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
-          python devsim_test.py
+          python devsim_resistor.py
