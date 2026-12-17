@@ -54,61 +54,65 @@ def run():
     devsim.finalize_mesh(mesh="m1")
     devsim.create_device(mesh="m1", device="d1")
 
-    # 均匀电阻模型参数
+    # 物理参数
     q = 1.602176634e-19
-    mobility = 1000.0  # cm^2/(V*s)
-    sigma = q * doping_cm3 * mobility  # S/cm
+    mobility = 1000.0
+    sigma = q * doping_cm3 * mobility
 
+    # 1. 创建节点解变量
     devsim.node_solution(device="d1", region="r1", name="Potential")
-    devsim.node_model(device="d1", region="r1", name="Charge", equation="0.0")
+
+    # 2. 关键步骤：从节点解生成边模型 Potential@n0 和 Potential@n1
+    devsim.edge_from_node_model(device="d1", region="r1", node_model="Potential")
+
+    # 3. 边模型：电场、电导率、电流密度
     devsim.edge_model(
-        device="d1",
-        region="r1",
-        name="ElectricField",
-        equation="-(Potential@n0-Potential@n1)*EdgeInverseLength"
+        device="d1", region="r1", name="ElectricField",
+        equation="-(Potential@n0 - Potential@n1) * EdgeInverseLength"
     )
     devsim.edge_model(
-        device="d1",
-        region="r1",
-        name="Conductivity",
+        device="d1", region="r1", name="Conductivity",
         equation=f"{sigma:.16g}"
     )
     devsim.edge_model(
-        device="d1",
-        region="r1",
-        name="CurrentDensity",
-        equation="Conductivity*ElectricField"
-    )
-    devsim.equation(
-        device="d1",
-        region="r1",
-        name="PotentialEquation",
-        variable_name="Potential",
-        node_model="Charge",
-        edge_model="ElectricField",
-        variable_update="log_damp"
+        device="d1", region="r1", name="CurrentDensity",
+        equation="Conductivity * ElectricField"
     )
 
-    # --- 接触边界条件（关键修改）---
-    # 为 left 和 right 接触分别定义节点模型
-    devsim.contact_node_model(
-        device="d1", contact="left", name="left_bc",
-        equation="Potential - left_bias"
+    # 4. 体方程（使用 ElectricField 作为边模型）
+    devsim.equation(
+        device="d1", region="r1", name="PotentialEquation",
+        variable_name="Potential",
+        edge_model="ElectricField",
+        variable_update="default"
     )
-    devsim.contact_node_model(
-        device="d1", contact="right", name="right_bc",
-        equation="Potential - right_bias"
+
+    # 5. 接触边界条件
+    for c in ("left", "right"):
+        devsim.contact_node_model(
+            device="d1", contact=c,
+            name=f"{c}_bc",
+            equation=f"Potential - {c}_bias"
+        )
+        devsim.contact_node_model(
+            device="d1", contact=c,
+            name=f"{c}_bc:Potential",
+            equation="1"
+        )
+        devsim.contact_equation(
+            device="d1", contact=c,
+            name="PotentialEquation",
+            node_model=f"{c}_bc",
+            edge_charge_model="DField"
+        )
+
+    # 为了让 contact_equation 能引用 DField，先定义一个简单的 DField
+    # 对纯电阻模型，DField 可以设为零或与 ElectricField 成比例
+    devsim.edge_model(
+        device="d1", region="r1", name="DField",
+        equation="0"
     )
-    # 将节点模型关联到接触方程
-    devsim.contact_equation(
-        device="d1", contact="left", name="PotentialEquation",
-        node_model="left_bc", edge_charge_model="DField"
-    )
-    devsim.contact_equation(
-        device="d1", contact="right", name="PotentialEquation",
-        node_model="right_bc", edge_charge_model="DField"
-    )
-    # 设置 left 接触固定偏置为 0
+
     devsim.set_parameter(device="d1", region="r1", name="left_bias", value="0.0")
 
     step_count = int(round((v_end - v_start) / v_step)) + 1
@@ -123,7 +127,6 @@ def run():
 
     for i in range(step_count):
         v_cur = v_start + i * v_step
-        # 通过参数设置 right 接触偏置
         devsim.set_parameter(
             device="d1", region="r1", name="right_bias", value=f"{v_cur:.16g}"
         )
