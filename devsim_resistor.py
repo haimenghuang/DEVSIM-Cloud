@@ -41,7 +41,6 @@ def run():
     if v_step == 0:
         raise ValueError("电压步长不能为 0")
 
-    # 单位换算：DEVSIM 默认长度单位是 cm
     length_cm = length_um * 1e-4
     dx = length_cm / 100.0
 
@@ -90,7 +89,27 @@ def run():
         variable_update="log_damp"
     )
 
-    devsim.contact_model(device="d1", contact="left", name="Potential", equation="0.0")
+    # --- 接触边界条件（关键修改）---
+    # 为 left 和 right 接触分别定义节点模型
+    devsim.contact_node_model(
+        device="d1", contact="left", name="left_bc",
+        equation="Potential - left_bias"
+    )
+    devsim.contact_node_model(
+        device="d1", contact="right", name="right_bc",
+        equation="Potential - right_bias"
+    )
+    # 将节点模型关联到接触方程
+    devsim.contact_equation(
+        device="d1", contact="left", name="PotentialEquation",
+        node_model="left_bc", edge_charge_model="DField"
+    )
+    devsim.contact_equation(
+        device="d1", contact="right", name="PotentialEquation",
+        node_model="right_bc", edge_charge_model="DField"
+    )
+    # 设置 left 接触固定偏置为 0
+    devsim.set_parameter(device="d1", region="r1", name="left_bias", value="0.0")
 
     step_count = int(round((v_end - v_start) / v_step)) + 1
     if step_count < 1:
@@ -98,17 +117,15 @@ def run():
     if step_count > 50:
         step_count = 50
 
-    area_cm2 = area_um2 * 1e-8  # 1 um^2 = 1e-8 cm^2
+    area_cm2 = area_um2 * 1e-8
     voltages = []
     currents_mA = []
 
     for i in range(step_count):
         v_cur = v_start + i * v_step
-        devsim.contact_model(
-            device="d1",
-            contact="right",
-            name="Potential",
-            equation=f"{v_cur:.16g}"
+        # 通过参数设置 right 接触偏置
+        devsim.set_parameter(
+            device="d1", region="r1", name="right_bias", value=f"{v_cur:.16g}"
         )
         devsim.solve(
             type="dc",
