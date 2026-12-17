@@ -12,6 +12,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install system BLAS/LAPACK libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-dev liblapack-dev libblas-dev
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -23,5 +28,7 @@ jobs:
           pip install devsim numpy
 
       - name: Run DEVSIM test script
+        env:
+          DEVSIM_MATH_LIBS: /usr/lib/x86_64-linux-gnu/libopenblas.so:/usr/lib/x86_64-linux-gnu/liblapack.so:/usr/lib/x86_64-linux-gnu/libblas.so
         run: |
           python devsim_test.py
